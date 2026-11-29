@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Theo dõi bãi xe</title>
+<style>
+:root {font-family:system-ui,sans-serif;color:#ecf4ff;background:#101a26}
+* {box-sizing:border-box}
+body {margin:0}
+main {max-width:1080px;margin:auto;padding:clamp(20px,5vw,60px) 20px}
+header {display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+h1 {font-size:clamp(2rem,5vw,3rem);margin:0}
+h2 {font-size:1.2rem;margin:0 0 16px}
+.status {color:#a7bdd3;font-size:.9rem;margin:0}
+.stats,.spots {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin:22px 0 30px}
+.card,section.log {border:1px solid #33465a;border-radius:14px;background:#172638;padding:18px}
+.card span {display:block;color:#b7cce0;font-size:.9rem;margin-bottom:7px}
+.card strong {font-size:1.6rem}
+.spot {font-size:1rem}
+.spot .spot-name {margin:0;color:#ecf4ff;font-size:1.15rem}
+.spot .spot-status {margin:6px 0 14px;color:#7aebba}
+.spot.occupied .spot-status {color:#ffce8e}
+.spot .plate-label {margin:0 0 4px}
+.spot .plate-value {display:block;font-size:1.35rem;overflow-wrap:anywhere}
+.spot .plate-value.pending {font-size:.95rem;color:#b7cce0;font-weight:500}
+.overflow {overflow-x:auto}
+table {width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
+th,td {padding:12px 10px;border-bottom:1px solid #34475a}
+th {color:#b7cce0;font-weight:600;font-size:.9rem}
+tbody tr:last-child td {border:0}
+td:first-child {font-weight:700;letter-spacing:.025em}
+.empty {color:#b7cce0}
+.vehicle-status {white-space:normal}
+.vehicle-status.in {color:#7aebba}
+.vehicle-status.bay {color:#b7d7f4}
+.vehicle-status.conflict {color:#ffce8e}
+section.log + section.log {margin-top:18px}
+.cameras {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px;margin:22px 0 30px}
+.camera {margin:0;overflow:hidden;background:#172638;border:1px solid #33465a;border-radius:14px}
+.camera figcaption {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px;font-weight:650}
+.camera-status {color:#aac1d8;font-size:.875rem;font-weight:500}
+.camera-status.online {color:#7aebba}
+.camera-view {position:relative;display:grid;place-items:center;aspect-ratio:16/9;background:#0a121b}
+.camera-view img {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.camera-view p {padding:10px 16px;text-align:center;margin:0}
+[hidden] {display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Theo dõi bãi xe</h1><p id="status" class="status" role="status">Đang tải dữ liệu</p></header>
+<div class="cameras" aria-label="Hình trực tiếp từ camera">
+  <figure class="camera">
+    <figcaption>Camera cổng <span class="camera-status" id="gate-status">Đang kết nối</span></figcaption>
+    <div class="camera-view">
+      <img id="gate-image" alt="Khung hình camera đọc biển số ở cổng" hidden>
+      <p id="gate-placeholder" class="empty">Đang chờ hình camera cổng.</p>
+    </div>
+  </figure>
+  <figure class="camera">
+    <figcaption>Camera bãi <span class="camera-status" id="bay-status">Đang kết nối</span></figcaption>
+    <div class="camera-view">
+      <img id="bay-image" alt="Khung hình camera bãi xe với viền ô đỗ" hidden>
+      <p id="bay-placeholder" class="empty">Đang chờ hình camera bãi.</p>
+    </div>
+  </figure>
+</div>
+<div class="stats">
+  <div class="card"><span>Ô trống</span><strong id="free">—</strong></div>
+  <div class="card"><span>Ô có xe</span><strong id="occupied">—</strong></div>
+  <div class="card"><span>Xe đã xác định biển</span><strong id="vehicle-count">—</strong></div>
+</div>
+<section aria-labelledby="spots-title">
+  <h2 id="spots-title">Trạng thái ô đỗ</h2>
+  <div class="spots" id="spots"><p class="empty">Chưa có dữ liệu ô đỗ.</p></div>
+</section>
+<section class="log" aria-labelledby="vehicles-title">
+  <h2 id="vehicles-title">Xe đang trong bãi</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Biển số</th><th>Giờ vào</th><th>Ô đỗ</th><th>Trạng thái</th></tr></thead>
+    <tbody id="vehicles"></tbody>
+  </table></div>
+  <p id="no-vehicles" class="empty">Chưa có xe nào xác định được biển đang trong bãi.</p>
+</section>
+<section class="log" aria-labelledby="log-title">
+  <h2 id="log-title">Biển số gần đây</h2>
+  <div class="overflow"><table>
+    <thead><tr><th>Biển số</th><th>Lượt</th><th>Thời gian</th><th>Nguồn</th><th>ID xe</th><th>Độ tin cậy OCR</th></tr></thead>
+    <tbody id="events"></tbody>
+  </table></div>
+  <p id="no-events" class="empty">Chưa có biển số được ghi.</p>
+</section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const sources = {gate:"Cổng vào",tracking:"Tracking",capture:"Chụp tay",parking:"Ô đỗ"};
+const vehicleStatuses = {in:"Đã ghi lượt vào",bay:"Chỉ thấy ở bãi",conflict:"Đã ghi ra, vẫn thấy ở bãi"};
+const isOccupied = spot => Boolean(spot.occupied) || spot.track_id !== null;
+const localTime = new Intl.DateTimeFormat("vi-VN", {
+  timeZone:"Asia/Ho_Chi_Minh", dateStyle:"short", timeStyle:"medium"
+});
+function add(parent, tag, value) {
+  const element = document.createElement(tag);
+  element.textContent = value;
+  parent.append(element);
+  return element;
+}
+async function refresh() {
+  try {
+    const response = await fetch("/api/dashboard", {cache:"no-store"});
+    if (!response.ok) throw new Error(response.status);
+    const data = await response.json();
+    const occupied = data.spots.filter(isOccupied).length;
+    byId("free").textContent = data.spots.length ? data.spots.length - occupied : "—";
+    byId("occupied").textContent = data.spots.length ? occupied : "—";
+    byId("vehicle-count").textContent = data.vehicles.length;
+    const spots = document.createDocumentFragment();
+    for (const spot of data.spots) {
+      const filled = isOccupied(spot);
+      const card = add(spots, "div", "");
+      card.className = filled ? "card spot occupied" : "card spot";
+      add(card, "h3", spot.name).className = "spot-name";
+      add(card, "p", filled ? "Có xe" : "Trống").className = "spot-status";
+      add(card, "span", "Biển số").className = "plate-label";
+      const plate = filled ? spot.plate : null;
+      const value = add(card, "strong", plate || (filled ? "Chưa đọc được" : "—"));
+      value.className = plate ? "plate-value" : "plate-value pending";
+    }
+    if (!data.spots.length) add(spots, "p", "Chưa có dữ liệu ô đỗ. Chạy chế độ theo dõi bãi để cập nhật.").className = "empty";
+    byId("spots").replaceChildren(spots);
+    const vehicles = document.createDocumentFragment();
+    for (const vehicle of data.vehicles) {
+      const row = add(vehicles, "tr", "");
+      add(row, "td", vehicle.plate);
+      add(row, "td", vehicle.entered_at ? localTime.format(new Date(vehicle.entered_at)) : "—");
+      add(row, "td", vehicle.spots.join(", ") || "Chưa xác định");
+      add(row, "td", vehicleStatuses[vehicle.status] ?? "—").className = "vehicle-status " + vehicle.status;
+    }
+    byId("vehicles").replaceChildren(vehicles);
+    byId("no-vehicles").hidden = data.vehicles.length > 0;
+    const rows = document.createDocumentFragment();
+    for (const event of data.events) {
+      const row = add(rows, "tr", "");
+      const direction = {in:"Vào",out:"Ra"}[event.direction] ?? "—";
+      for (const value of [event.plate, direction, localTime.format(new Date(event.recorded_at)),
+        sources[event.source] ?? event.source, event.track_id ?? "—",
+        event.confidence === null ? "—" : Math.round(event.confidence * 100) + "%"]) {
+        add(row, "td", value);
+      }
+    }
+    byId("events").replaceChildren(rows);
+    byId("no-events").hidden = data.events.length > 0;
+    byId("status").textContent = "Đã cập nhật " + localTime.format(new Date());
+  } catch {
+    byId("status").textContent = "Mất kết nối · Đang thử lại";
+  } finally {
+    setTimeout(refresh, 1000);
+  }
+}
+refresh();
+
+function watchCamera(name) {
+  const image = byId(name + "-image");
+  const status = byId(name + "-status");
+  const placeholder = byId(name + "-placeholder");
+  let url;
+  async function update() {
+    try {
+      const response = await fetch("/api/cameras/" + name + ".jpg", {
+        cache:"no-store", signal:AbortSignal.timeout(1500)
+      });
+      if (!response.ok) throw new Error(response.status);
+      const next = URL.createObjectURL(await response.blob());
+      image.src = next;
+      if (url) URL.revokeObjectURL(url);
+      url = next;
+      image.hidden = false;
+      placeholder.hidden = true;
+      status.classList.add("online");
+      status.textContent = "Trực tiếp";
+    } catch {
+      if (url) {
+        URL.revokeObjectURL(url);
+        url = undefined;
+      }
+      image.removeAttribute("src");
+      image.hidden = true;
+      placeholder.hidden = false;
+      placeholder.textContent = "Chưa có hình. Kiểm tra chương trình hai camera.";
+      status.classList.remove("online");
+      status.textContent = "Chưa có tín hiệu";
+    } finally {
+      setTimeout(update, image.hidden ? 1000 : 100);
+    }
+  }
+  update();
+}
+watchCamera("gate");
+watchCamera("bay");
+</script>
+</body>
+</html>
